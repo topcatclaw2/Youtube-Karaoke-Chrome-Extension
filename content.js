@@ -4,6 +4,7 @@
   const defaults = { key: 0, speed: 1, volume: 100 };
   let settings = { ...defaults }, videoId = null, video = null, collapsed = false;
   let host, root, context, workletReady, currentGraph;
+  let playbackUpdate = () => {}, advanceQueue = () => {};
   let revision = 0, pending = Promise.resolve();
   const graphs = new WeakMap();
   const getId = () => location.pathname === '/watch' ? new URL(location.href).searchParams.get('v') : null;
@@ -48,6 +49,36 @@
         .hint { text-align:center; margin-top:8px; }
         .summary { color:#46e0cc; font-size:13px; }
         .floating { position:fixed; right:12px; top:75px; width:300px; max-width:calc(100vw - 24px); z-index:2147483000; }
+
+        [hidden] { display:none !important; }
+        .tabs { display:flex; padding:4px; gap:4px; background:#11191e; border:1px solid #354149; border-radius:10px; margin:12px 0; }
+        .tabs button { flex:1; border:0; background:transparent; padding:7px; font-weight:650; }
+        .tabs button[aria-selected=true] { background:#2dd4bf; color:#07322f; }
+        .searchBox,.playing { border:1px solid #354149; border-radius:10px; margin:10px 0; overflow:hidden; }
+        .searchHeader { width:100%; display:flex; justify-content:space-between; align-items:center; border:0; border-radius:0; padding:10px; font-weight:650; background:#222b34; }
+        #searchContent { padding:10px; }
+        .searchForm { display:flex; gap:6px; }
+        .searchForm input { flex:1; min-width:0; background:#11191e; color:inherit; border:1px solid #39464e; border-radius:8px; padding:8px; font:inherit; }
+        .searchForm button,.primary { color:#51e5d0; background:#17423f; border-color:#28635d; }
+        .results { max-height:290px; overflow:auto; }
+        .result,.queueItem { display:flex; gap:8px; align-items:center; padding:8px 4px; border-bottom:1px solid #354149; }
+        .thumb { width:66px; aspect-ratio:16/9; object-fit:cover; border-radius:5px; flex:none; background:#11191e; }
+        .itemInfo { min-width:0; flex:1; }
+        .itemTitle { font-weight:650; overflow-wrap:anywhere; }
+        .meta { color:#aabbbd; font-size:12px; overflow-wrap:anywhere; }
+        .actions { display:flex; gap:5px; margin-top:5px; flex-wrap:wrap; }
+        .actions button,.queueItem button { font-size:12px; padding:3px 7px; }
+        .playing { padding:10px; background:#202930; border-color:#28635d; }
+        .statusTime { margin-left:auto; color:#aabbbd; font-size:12px; }
+        .playTitle { margin:5px 0; font-weight:650; overflow-wrap:anywhere; }
+        progress { width:100%; height:6px; accent-color:#2dd4bf; display:block; margin:7px 0 10px; }
+        .queueHead { font-weight:700; margin:14px 0 5px; }
+        .queueList { max-height:50vh; overflow:auto; }
+        .queueItem .thumb { width:48px; }
+        .queueItem .handle { cursor:grab; color:#aabbbd; }
+        .queueItem .remove { margin-left:auto; }
+        #resultsTitle { margin:8px 0 2px; }
+        #songNotice { text-align:left; }
       </style>
       <div class="panel">
         <button class="head" id="collapse" aria-expanded="true">
@@ -55,6 +86,32 @@
           <span class="chevron" id="chevron">⌃</span>
         </button>
         <div class="body" id="body">
+          <div class="tabs" role="tablist" aria-label="控制台分頁">
+            <button id="songTab" role="tab" aria-controls="songPane" aria-selected="true">點歌</button>
+            <button id="audioTab" role="tab" aria-controls="audioPane" aria-selected="false">音控</button>
+          </div>
+          <div id="songPane" role="tabpanel" aria-labelledby="songTab">
+            <div class="searchBox">
+              <button class="searchHeader" id="searchToggle" aria-expanded="false" aria-controls="searchContent"><span>⌕　搜尋歌曲</span><span id="searchChevron">⌄</span></button>
+              <div id="searchContent" hidden>
+                <form id="searchForm" class="searchForm"><input id="query" type="search" placeholder="搜尋歌曲、歌手或貼上 YouTube 網址" aria-label="搜尋歌曲"><button type="submit">搜尋</button></form>
+                <div id="searchMessage" class="hint" role="status"></div>
+                <div id="resultsTitle" class="label" hidden></div>
+                <div id="results" class="results"></div>
+              </div>
+            </div>
+            <div class="playing">
+              <div class="row"><span class="value">● 播放中</span><span id="playTime" class="statusTime"></span></div>
+              <div class="playTitle" id="playTitle">目前影片</div>
+              <progress id="playProgress" max="1" value="0"></progress>
+              <div class="row"><button id="playPause">暫停</button><button id="skip">切歌</button></div>
+            </div>
+            <div class="queueHead">點歌歌單 <span id="queueCount"></span></div>
+            <div id="queueList" class="queueList"></div>
+            <div id="songNotice" class="hint" role="status"></div>
+          </div>
+          <div id="audioPane" role="tabpanel" aria-labelledby="audioTab" hidden>
+
           <section>
             <div class="row"><span class="label">音高 Key</span><button class="reset" data-reset="key">還原</button></div>
             <div class="pitch"><button class="step" data-step="key:-1" aria-label="降低一個半音">−</button><span class="value" id="keyValue">0</span><button class="step" data-step="key:1" aria-label="升高一個半音">+</button></div>
@@ -73,8 +130,171 @@
           </section>
           <button class="all" data-reset="all">全部還原</button>
           <div class="hint">切換影片時自動載入設定</div>
+          </div>
         </div>
       </div>`;
+
+    let activeTab = 'song', searchOpen = false, queue = [], searchRevision = 0, advancing = false;
+    const $ = id => root.querySelector('#' + id);
+    const request = async message => {
+      const response = await chrome.runtime.sendMessage(message);
+      if (!response?.ok) throw new Error(response?.error || '操作失敗');
+      return response.result;
+    };
+    const notice = message => { if (root) $('songNotice').textContent = message; };
+    function selectTab(tab) {
+      activeTab = tab;
+      $('songPane').hidden = tab !== 'song';
+      $('audioPane').hidden = tab !== 'audio';
+      $('songTab').setAttribute('aria-selected', String(tab === 'song'));
+      $('audioTab').setAttribute('aria-selected', String(tab === 'audio'));
+    }
+    $('songTab').onclick = () => selectTab('song');
+    $('audioTab').onclick = () => selectTab('audio');
+    $('searchToggle').onclick = () => {
+      searchOpen = !searchOpen;
+      $('searchContent').hidden = !searchOpen;
+      $('searchToggle').setAttribute('aria-expanded', String(searchOpen));
+      $('searchChevron').textContent = searchOpen ? '⌃' : '⌄';
+      if (searchOpen) $('query').focus();
+    };
+    function element(tag, className, text) {
+      const node = document.createElement(tag);
+      if (className) node.className = className;
+      if (text != null) node.textContent = text;
+      return node;
+    }
+    function actionButton(text, fn, className = '') {
+      const button = element('button', className, text);
+      button.type = 'button';
+      button.onclick = fn;
+      return button;
+    }
+    function thumbnail(item) {
+      const img = element('img', 'thumb');
+      img.alt = '';
+      img.loading = 'lazy';
+      img.src = 'https://i.ytimg.com/vi/' + item.id + '/mqdefault.jpg';
+      return img;
+    }
+    async function queueAction(action, extra = {}) {
+      try {
+        const result = await request({ type: 'queue', action, ...extra });
+        queue = result.queue;
+        renderQueue();
+        return result;
+      } catch (error) { notice(error.message); return null; }
+    }
+    function showResults(items) {
+      $('results').replaceChildren();
+      $('resultsTitle').hidden = !items.length;
+      $('resultsTitle').textContent = '搜尋結果 · ' + items.length + ' 筆';
+      for (const item of items) {
+        const row = element('div', 'result');
+        const info = element('div', 'itemInfo');
+        info.append(element('div', 'itemTitle', item.title));
+        info.append(element('div', 'meta', [item.channel, item.duration].filter(Boolean).join(' · ')));
+        const actions = element('div', 'actions');
+        for (const [label, action] of [['＋點歌', 'add'], ['插播', 'insert']]) {
+          actions.append(actionButton(label, async () => {
+            if (await queueAction(action, { item })) {
+              $('searchMessage').textContent = action === 'add' ? '已加入歌單' : '已插播為下一首';
+              notice(action === 'add' ? '已加入歌單' : '已插播為下一首');
+            }
+          }, action === 'add' ? 'primary' : ''));
+        }
+        info.append(actions);
+        row.append(thumbnail(item), info);
+        $('results').append(row);
+      }
+    }
+    $('searchForm').onsubmit = async event => {
+      event.preventDefault();
+      const query = $('query').value.trim();
+      if (!query) return;
+      const token = ++searchRevision;
+      $('searchMessage').textContent = '搜尋中…';
+      showResults([]);
+      try {
+        const items = await request({ type: 'search', query });
+        if (token !== searchRevision || !root) return;
+        showResults(items);
+        $('searchMessage').textContent = items.length ? '' : '找不到結果，請換個關鍵字。';
+      } catch (error) {
+        if (token === searchRevision && root) $('searchMessage').textContent = error.message;
+      }
+    };
+    let dragIndex = null;
+    function renderQueue() {
+      if (!root) return;
+      $('queueCount').textContent = '· ' + queue.length + ' 首';
+      const list = $('queueList');
+      list.replaceChildren();
+      if (!queue.length) { list.append(element('div', 'meta', '歌單目前沒有歌曲')); return; }
+      queue.forEach((item, index) => {
+        const row = element('div', 'queueItem');
+        row.draggable = true;
+        row.ondragstart = event => { dragIndex = index; event.dataTransfer.setData('text/plain', String(index)); };
+        row.ondragover = event => event.preventDefault();
+        row.ondrop = event => {
+          event.preventDefault();
+          if (dragIndex != null && dragIndex !== index) queueAction('move', { from: dragIndex, to: index });
+          dragIndex = null;
+        };
+        row.ondragend = () => { dragIndex = null; };
+        row.append(element('span', 'handle', '⠿'), thumbnail(item));
+        const info = element('div', 'itemInfo');
+        info.append(element('div', 'itemTitle', (index + 1) + '. ' + item.title));
+        row.append(info);
+        const remove = actionButton('×', () => queueAction('remove', { index }), 'remove');
+        remove.setAttribute('aria-label', '移除 ' + item.title);
+        row.append(remove);
+        list.append(row);
+      });
+    }
+    function formatTime(seconds) {
+      if (!Number.isFinite(seconds) || seconds < 0) return '0:00';
+      return Math.floor(seconds / 60) + ':' + String(Math.floor(seconds % 60)).padStart(2, '0');
+    }
+    function renderPlayback() {
+      if (!root) return;
+      const title = document.querySelector('ytd-watch-metadata h1')?.textContent?.trim() || document.title.replace(/ - YouTube$/, '');
+      $('playTitle').textContent = title || '目前影片';
+      $('playTime').textContent = formatTime(video?.currentTime) + ' / ' + formatTime(video?.duration);
+      $('playProgress').value = video?.duration > 0 ? video.currentTime / video.duration : 0;
+      $('playPause').textContent = video && !video.paused ? '暫停' : '播放';
+      $('playPause').disabled = !video;
+      $('skip').disabled = !queue.length || advancing;
+    }
+    async function advance() {
+      if (advancing || !queue.length) return;
+      advancing = true;
+      renderPlayback();
+      const result = await queueAction('next');
+      if (result?.next) {
+        location.assign('https://www.youtube.com/watch?v=' + encodeURIComponent(result.next.id));
+      } else { advancing = false; renderPlayback(); }
+    }
+    $('skip').onclick = advance;
+    $('playPause').onclick = () => {
+      if (!video) return;
+      if (video.paused) video.play().catch(() => notice('無法自動播放，請點擊影片播放'));
+      else video.pause();
+    };
+    chrome.storage.local.get('karaokeQueue').then(data => {
+      queue = KaraokeCore.cleanQueue(data.karaokeQueue);
+      if (root) { renderQueue(); renderPlayback(); }
+    }).catch(() => notice('讀取歌單失敗'));
+    chrome.storage.onChanged.addListener((changes, area) => {
+      if (area === 'local' && changes.karaokeQueue) {
+        queue = KaraokeCore.cleanQueue(changes.karaokeQueue.newValue);
+        if (root) { renderQueue(); renderPlayback(); }
+      }
+    });
+    playbackUpdate = renderPlayback;
+    advanceQueue = advance;
+    renderQueue();
+    renderPlayback();
     root.querySelector('#collapse').onclick = () => { collapsed = !collapsed; render(); };
     root.addEventListener('click', e => {
       const button = e.target.closest('button');
@@ -219,8 +439,11 @@
     if (found !== video) {
       video = found;
       if (video) {
+        video.addEventListener('timeupdate', () => { if (video === found && root) playbackUpdate(); });
+        video.addEventListener('pause', () => { if (video === found && root) playbackUpdate(); });
+        video.addEventListener('ended', () => { if (video === found && !document.querySelector('.ad-showing')) advanceQueue(); });
         video.addEventListener('loadedmetadata', () => { if (video === found) applyAudio(); });
-        video.addEventListener('play', () => { if (video === found) applyAudio(); });
+        video.addEventListener('play', () => { if (video === found) { applyAudio(); if (root) playbackUpdate(); } });
       }
       applyAudio();
     }

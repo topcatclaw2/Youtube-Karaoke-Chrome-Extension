@@ -1,0 +1,49 @@
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const vm = require('node:vm');
+const rootDir = path.resolve(__dirname, '..');
+class Element {
+  constructor() { this.dataset = {}; this.attrs = {}; this.children = []; this.style = {}; this.classList = { remove() {} }; this.listeners = {}; }
+  attachShadow() { const map = new Map(); this.shadowRoot = { querySelector: id => { if (!map.has(id)) map.set(id, new Element()); return map.get(id); }, addEventListener() {} }; return this.shadowRoot; }
+  setAttribute(k, v) { this.attrs[k] = v; }
+  addEventListener(k, fn) { this.listeners[k] = fn; }
+  append(...nodes) { this.children.push(...nodes); for (const n of nodes) n.parentNode = this; }
+  prepend(node) { this.append(node); node.isConnected = true; }
+  replaceChildren(...nodes) { this.children = nodes; }
+  getBoundingClientRect() { return { width: 350 }; }
+  focus() {}
+  remove() { this.isConnected = false; }
+}
+const secondary = new Element();
+const video = new Element();
+Object.assign(video, { currentTime: 10, duration: 100, paused: false, volume: 1, playbackRate: 1 });
+let host;
+const document = {
+  title: '測試 - YouTube', documentElement: {}, body: new Element(),
+  createElement: tag => { const el = new Element(); if (tag === 'div' && !host) host = el; return el; },
+  querySelector: selector => selector.includes('secondary') ? secondary : selector.includes('video') ? video : null,
+  addEventListener() {}
+};
+const chrome = {
+  storage: { local: { get: async () => ({}) }, onChanged: { addListener() {} } },
+  runtime: { sendMessage: async () => ({ ok: true, result: [] }), onMessage: { addListener() {} } }
+};
+const sandbox = vm.createContext({ document, chrome, URL, location: { pathname: '/watch', href: 'https://www.youtube.com/watch?v=aaaaaaaaaaa' },
+  window: { addEventListener() {} }, MutationObserver: class { observe() {} }, setTimeout, clearTimeout });
+for (const file of ['karaoke-core.js', 'content.js']) vm.runInContext(fs.readFileSync(path.join(rootDir, file), 'utf8'), sandbox);
+const $ = id => host.shadowRoot.querySelector('#' + id);
+assert.equal($('searchContent').hidden, undefined);
+$('searchToggle').onclick();
+assert.equal($('searchContent').hidden, false);
+$('searchToggle').onclick();
+assert.equal($('searchContent').hidden, true);
+$('audioTab').onclick();
+assert.equal($('songPane').hidden, true);
+assert.equal($('audioPane').hidden, false);
+$('songTab').onclick();
+assert.equal($('songPane').hidden, false);
+video.listeners.timeupdate();
+video.listeners.pause();
+video.listeners.play();
+module.exports = new Promise(resolve => setTimeout(resolve, 0));

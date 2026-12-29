@@ -1,0 +1,47 @@
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const vm = require('node:vm');
+const root = path.resolve(__dirname, '..');
+const read = name => fs.readFileSync(path.join(root, name), 'utf8');
+let listener;
+const storage = {};
+const chrome = {
+  storage: { local: {
+    get: async key => ({ [key]: storage[key] }),
+    set: async data => Object.assign(storage, data)
+  }},
+  runtime: { onMessage: { addListener: fn => { listener = fn; } } },
+  action: { onClicked: { addListener() {} }, setBadgeText: async () => {}, setBadgeBackgroundColor: async () => {} },
+  tabs: { onUpdated: { addListener() {} } }
+};
+const fixture = { contents: [{ videoRenderer: { videoId: 'aaaaaaaaaaa', title: { simpleText: '第一首' } } }] };
+const sandbox = vm.createContext({ chrome, URL, fetch: async url => {
+  assert.ok(url.includes(encodeURIComponent('晴天 伴奏')));
+  return { ok: true, text: async () => 'var ytInitialData = ' + JSON.stringify(fixture) + ';' };
+}, importScripts: name => vm.runInContext(read(name), sandbox) });
+vm.runInContext(read('background.js'), sandbox);
+function send(message) {
+  return new Promise((resolve, reject) => {
+    const keep = listener(message, {}, response => response.ok ? resolve(response.result) : reject(Error(response.error)));
+    assert.equal(keep, true);
+  });
+}
+module.exports = (async () => {
+  const results = await send({ type: 'search', query: '晴天' });
+  assert.equal(results[0].title, '第一首');
+  const item = (id, title) => ({ id, title });
+  const edit = (action, extra) => send({ type: 'queue', action, ...extra });
+  await Promise.all([
+    edit('add', { item: item('aaaaaaaaaaa', 'A') }),
+    edit('add', { item: item('bbbbbbbbbbb', 'B') }),
+    edit('insert', { item: item('ccccccccccc', 'C') })
+  ]);
+  assert.deepEqual(Array.from(storage.karaokeQueue, x => x.title), ['C', 'A', 'B']);
+  await edit('move', { from: 2, to: 0 });
+  assert.equal((await edit('next')).next.title, 'B');
+  await edit('remove', { index: 0 });
+  assert.deepEqual(Array.from(storage.karaokeQueue, x => x.title), ['A']);
+  await assert.rejects(edit('add', { item: { id: 'bad', title: 'bad' } }));
+  console.log('Background search and persistent queue tests passed.');
+})();

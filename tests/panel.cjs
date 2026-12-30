@@ -49,6 +49,20 @@ video.listeners.timeupdate();
 video.listeners.pause();
 video.listeners.play();
 module.exports = (async () => {
+  for (const id of ['query', 'videoUrl']) {
+    for (const type of ['keydown', 'keypress', 'keyup']) {
+      for (const key of [' ', 'Enter', 'Process']) {
+        let stopped = false, prevented = false;
+        $(id).listeners[type]({
+          key,
+          stopPropagation() { stopped = true; },
+          preventDefault() { prevented = true; }
+        });
+        assert.equal(stopped, true);
+        assert.equal(prevented, false);
+      }
+    }
+  }
   $('urlToggle').onclick();
   assert.equal($('urlContent').hidden, false);
   assert.equal($('urlToggle').attrs['aria-expanded'], 'true');

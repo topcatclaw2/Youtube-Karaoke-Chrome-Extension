@@ -157,6 +157,13 @@
 
     let activeTab = 'song', searchOpen = false, queue = [], searchRevision = 0, advancing = false;
     const $ = id => root.querySelector('#' + id);
+    // Keep YouTube's player shortcuts from receiving typing events.
+    // Preserve the default action for spaces, IME input and form submission.
+    for (const id of ['query', 'videoUrl']) {
+      for (const type of ['keydown', 'keypress', 'keyup']) {
+        $(id).addEventListener(type, event => event.stopPropagation());
+      }
+    }
     const request = async message => {
       const response = await chrome.runtime.sendMessage(message);
       if (!response?.ok) throw new Error(response?.error || '操作失敗');

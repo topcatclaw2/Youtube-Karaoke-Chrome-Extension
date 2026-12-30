@@ -17,6 +17,11 @@ const chrome = {
 };
 const fixture = { contents: [{ videoRenderer: { videoId: 'aaaaaaaaaaa', title: { simpleText: '第一首' } } }] };
 const sandbox = vm.createContext({ chrome, URL, fetch: async url => {
+  if (url.startsWith('https://www.youtube.com/oembed?')) {
+    if (url.includes('bbbbbbbbbbb')) return { ok: false };
+    if (url.includes('ccccccccccc')) throw new Error('offline');
+    return { ok: true, json: async () => ({ title: '晴天', author_name: '頻道' }) };
+  }
   assert.ok(url.includes(encodeURIComponent('晴天 伴奏')));
   return { ok: true, text: async () => 'var ytInitialData = ' + JSON.stringify(fixture) + ';' };
 }, importScripts: name => vm.runInContext(read(name), sandbox) });
@@ -30,6 +35,13 @@ function send(message) {
 module.exports = (async () => {
   const results = await send({ type: 'search', query: '晴天' });
   assert.equal(results[0].title, '第一首');
+  const preview = await send({ type: 'preview', url: 'https://youtu.be/aaaaaaaaaaa' });
+  assert.equal(preview.id, 'aaaaaaaaaaa');
+  assert.equal(preview.title, '晴天');
+  assert.equal(preview.channel, '頻道');
+  await assert.rejects(send({ type: 'preview', url: 'https://evil.example/' }), /有效/);
+  await assert.rejects(send({ type: 'preview', url: 'https://youtu.be/bbbbbbbbbbb' }), /無法取得/);
+  await assert.rejects(send({ type: 'preview', url: 'https://youtu.be/ccccccccccc' }), /連線/);
   const item = (id, title) => ({ id, title });
   const edit = (action, extra) => send({ type: 'queue', action, ...extra });
   await Promise.all([

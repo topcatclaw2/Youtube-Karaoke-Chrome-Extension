@@ -27,7 +27,9 @@ const document = {
 };
 const chrome = {
   storage: { local: { get: async () => ({}) }, onChanged: { addListener() {} } },
-  runtime: { sendMessage: async () => ({ ok: true, result: [] }), onMessage: { addListener() {} } }
+  runtime: { sendMessage: async message => message.type === 'preview'
+    ? { ok: true, result: { id: 'aaaaaaaaaaa', title: '測試歌曲', channel: '頻道' } }
+    : { ok: true, result: [] }, onMessage: { addListener() {} } }
 };
 const sandbox = vm.createContext({ document, chrome, URL, location: { pathname: '/watch', href: 'https://www.youtube.com/watch?v=aaaaaaaaaaa' },
   window: { addEventListener() {} }, MutationObserver: class { observe() {} }, setTimeout, clearTimeout });
@@ -46,4 +48,30 @@ assert.equal($('songPane').hidden, false);
 video.listeners.timeupdate();
 video.listeners.pause();
 video.listeners.play();
-module.exports = new Promise(resolve => setTimeout(resolve, 0));
+module.exports = (async () => {
+  $('urlToggle').onclick();
+  assert.equal($('urlContent').hidden, false);
+  assert.equal($('urlToggle').attrs['aria-expanded'], 'true');
+  assert.equal($('urlChevron').textContent, '⌃');
+  const submit = () => $('urlForm').onsubmit({ preventDefault() {} });
+  $('videoUrl').value = 'https://example.com/';
+  await submit();
+  assert.match($('urlMessage').textContent, /有效/);
+  assert.equal($('urlPreview').hidden, true);
+  $('videoUrl').value = 'https://youtu.be/aaaaaaaaaaa';
+  $('videoUrl').oninput();
+  await submit();
+  assert.equal($('urlPreview').hidden, false);
+  assert.equal($('urlPreview').children.length, 1);
+  $('urlToggle').onclick();
+  assert.equal($('urlContent').hidden, true);
+  assert.equal($('urlToggle').attrs['aria-expanded'], 'false');
+  assert.equal($('videoUrl').value, 'https://youtu.be/aaaaaaaaaaa');
+  $('urlToggle').onclick();
+  assert.equal($('urlContent').hidden, false);
+  assert.equal($('urlPreview').children.length, 1);
+  assert.equal($('urlPreview').hidden, false);
+  $('videoUrl').oninput();
+  assert.equal($('urlPreview').hidden, true);
+  await new Promise(resolve => setTimeout(resolve, 0));
+})();

@@ -9,6 +9,23 @@ async function updateBadge(tabId, videoId) {
   await chrome.action.setBadgeText({ tabId, text: settings ? (key > 0 ? '+' + key : String(key)) : '' }).catch(() => {});
 }
 
+async function previewYouTube(input) {
+  const id = KaraokeCore.videoIdFromUrl(String(input || '').trim());
+  if (!id) throw new Error('請輸入有效的 YouTube 影片網址');
+  let response;
+  try {
+    response = await fetch('https://www.youtube.com/oembed?format=json&url=' + encodeURIComponent('https://www.youtube.com/watch?v=' + id));
+  } catch {
+    throw new Error('無法連線至 YouTube，請稍後再試');
+  }
+  if (!response.ok) throw new Error('無法取得影片預覽，影片可能不存在或無法公開存取');
+  let info;
+  try { info = await response.json(); }
+  catch { throw new Error('YouTube 未回傳有效的影片資料'); }
+  if (typeof info.title !== 'string' || !info.title.trim()) throw new Error('YouTube 未回傳有效的影片資料');
+  return { id, title: info.title, channel: typeof info.author_name === 'string' ? info.author_name : '', duration: '', thumbnail: 'https://i.ytimg.com/vi/' + id + '/mqdefault.jpg' };
+}
+
 async function searchYouTube(input) {
   const query = KaraokeCore.searchQuery(input).slice(0, 300);
   if (!query) return [];
@@ -61,8 +78,8 @@ function editQueue(message) {
 chrome.runtime.onMessage.addListener((message, sender, respond) => {
   if (message.type === 'badge' && sender.tab?.id != null) {
     updateBadge(sender.tab.id, message.videoId).catch(() => {});
-  } else if (message.type === 'search' || message.type === 'queue') {
-    const task = message.type === 'search' ? searchYouTube(String(message.query || '')) : editQueue(message);
+  } else if (message.type === 'search' || message.type === 'preview' || message.type === 'queue') {
+    const task = message.type === 'preview' ? previewYouTube(message.url) : message.type === 'search' ? searchYouTube(String(message.query || '')) : editQueue(message);
     task.then(result => respond({ ok: true, result }), error => respond({ ok: false, error: error.message || '操作失敗' }));
     return true;
   }

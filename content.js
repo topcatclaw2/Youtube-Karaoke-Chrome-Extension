@@ -60,6 +60,15 @@
         .searchForm { display:flex; gap:6px; }
         .searchForm input { flex:1; min-width:0; background:#11191e; color:inherit; border:1px solid #39464e; border-radius:8px; padding:8px; font:inherit; }
         .searchForm button,.primary { color:#51e5d0; background:#17423f; border-color:#28635d; }
+        .urlBox { margin:10px 0; border:1px solid #354149; border-radius:10px; overflow:hidden; }
+        #urlContent { padding:10px; }
+        .urlForm { display:flex; gap:6px; }
+        .urlForm input { flex:1; min-width:0; background:#11191e; color:inherit; border:1px solid #39464e; border-radius:8px; padding:8px; font:inherit; }
+        .urlForm button { color:#51e5d0; background:#17423f; border-color:#28635d; }
+        .urlBox .hint { margin-top:6px; text-align:left; }
+        .urlBox .error { color:#ffb4ab; }
+        .urlPreview { margin-top:8px; padding:6px; background:#202930; border-radius:8px; }
+        button:disabled { opacity:.55; cursor:default; }
         .results { max-height:290px; overflow:auto; }
         .result,.queueItem { display:flex; gap:8px; align-items:center; padding:8px 4px; border-bottom:1px solid #354149; }
         .thumb { width:66px; aspect-ratio:16/9; object-fit:cover; border-radius:5px; flex:none; background:#11191e; }
@@ -94,12 +103,24 @@
             <div class="searchBox">
               <button class="searchHeader" id="searchToggle" aria-expanded="false" aria-controls="searchContent"><span>⌕　搜尋歌曲</span><span id="searchChevron">⌄</span></button>
               <div id="searchContent" hidden>
-                <form id="searchForm" class="searchForm"><input id="query" type="search" placeholder="搜尋歌曲、歌手或貼上 YouTube 網址" aria-label="搜尋歌曲"><button type="submit">搜尋</button></form>
+                <form id="searchForm" class="searchForm"><input id="query" type="search" placeholder="搜尋歌名或歌手" aria-label="搜尋歌曲"><button type="submit">搜尋</button></form>
                 <div id="searchMessage" class="hint" role="status"></div>
                 <div id="resultsTitle" class="label" hidden></div>
                 <div id="results" class="results"></div>
               </div>
             </div>
+              <div class="urlBox">
+                <button class="searchHeader" id="urlToggle" aria-expanded="false" aria-controls="urlContent"><span>🔗　貼上 YouTube 網址</span><span id="urlChevron" aria-hidden="true">⌄</span></button>
+                <div id="urlContent" hidden>
+                <form id="urlForm" class="urlForm">
+                  <input id="videoUrl" type="text" inputmode="url" placeholder="貼上影片網址" aria-label="YouTube 影片網址" aria-describedby="urlHint urlMessage">
+                  <button id="previewButton" type="submit">取得預覽</button>
+                </form>
+                <div id="urlHint" class="hint">貼上網址後按「取得預覽」或 Enter</div>
+                <div id="urlMessage" class="hint" role="status" aria-live="polite"></div>
+                <div id="urlPreview" class="urlPreview" hidden></div>
+                </div>
+              </div>
             <div class="playing">
               <div class="row"><span class="value">● 播放中</span><span id="playTime" class="statusTime"></span></div>
               <div class="playTitle" id="playTitle">目前影片</div>
@@ -158,6 +179,14 @@
       $('searchChevron').textContent = searchOpen ? '⌃' : '⌄';
       if (searchOpen) $('query').focus();
     };
+    let urlOpen = false;
+    $('urlToggle').onclick = () => {
+      urlOpen = !urlOpen;
+      $('urlContent').hidden = !urlOpen;
+      $('urlToggle').setAttribute('aria-expanded', String(urlOpen));
+      $('urlChevron').textContent = urlOpen ? '⌃' : '⌄';
+      if (urlOpen) $('videoUrl').focus();
+    };
     function element(tag, className, text) {
       const node = document.createElement(tag);
       if (className) node.className = className;
@@ -185,11 +214,7 @@
         return result;
       } catch (error) { notice(error.message); return null; }
     }
-    function showResults(items) {
-      $('results').replaceChildren();
-      $('resultsTitle').hidden = !items.length;
-      $('resultsTitle').textContent = '搜尋結果 · ' + items.length + ' 筆';
-      for (const item of items) {
+    function songRow(item, messageId) {
         const row = element('div', 'result');
         const info = element('div', 'itemInfo');
         info.append(element('div', 'itemTitle', item.title));
@@ -198,16 +223,59 @@
         for (const [label, action] of [['＋點歌', 'add'], ['插播', 'insert']]) {
           actions.append(actionButton(label, async () => {
             if (await queueAction(action, { item })) {
-              $('searchMessage').textContent = action === 'add' ? '已加入歌單' : '已插播為下一首';
+              $(messageId).textContent = action === 'add' ? '已加入歌單' : '已插播為下一首';
               notice(action === 'add' ? '已加入歌單' : '已插播為下一首');
             }
           }, action === 'add' ? 'primary' : ''));
         }
         info.append(actions);
         row.append(thumbnail(item), info);
-        $('results').append(row);
-      }
+        return row;
     }
+    function showResults(items) {
+      $('results').replaceChildren();
+      $('resultsTitle').hidden = !items.length;
+      $('resultsTitle').textContent = '搜尋結果 · ' + items.length + ' 筆';
+      for (const item of items) $('results').append(songRow(item, 'searchMessage'));
+    }
+    let previewRevision = 0;
+    function clearPreview() {
+      $('urlPreview').replaceChildren();
+      $('urlPreview').hidden = true;
+      $('urlMessage').textContent = '';
+      $('urlMessage').className = 'hint';
+      $('videoUrl').setAttribute('aria-invalid', 'false');
+      $('previewButton').disabled = false;
+    }
+    function previewError(message) {
+      $('urlMessage').textContent = message;
+      $('urlMessage').className = 'hint error';
+      $('videoUrl').setAttribute('aria-invalid', 'true');
+    }
+    $('videoUrl').oninput = () => { ++previewRevision; clearPreview(); };
+    $('urlForm').onsubmit = async event => {
+      event.preventDefault();
+      const token = ++previewRevision;
+      const url = $('videoUrl').value.trim();
+      clearPreview();
+      if (!KaraokeCore.videoIdFromUrl(url)) {
+        previewError('請輸入有效的 YouTube 影片網址');
+        return;
+      }
+      $('urlMessage').textContent = '取得預覽中…';
+      $('previewButton').disabled = true;
+      try {
+        const item = await request({ type: 'preview', url });
+        if (token !== previewRevision || !root) return;
+        $('urlPreview').append(songRow(item, 'urlMessage'));
+        $('urlPreview').hidden = false;
+        $('urlMessage').textContent = '';
+      } catch (error) {
+        if (token === previewRevision && root) previewError(error.message);
+      } finally {
+        if (token === previewRevision && root) $('previewButton').disabled = false;
+      }
+    };
     $('searchForm').onsubmit = async event => {
       event.preventDefault();
       const query = $('query').value.trim();

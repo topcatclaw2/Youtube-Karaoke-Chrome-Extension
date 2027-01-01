@@ -5,6 +5,7 @@
   let settings = { ...defaults }, videoId = null, video = null, collapsed = false;
   let host, root, context, workletReady, currentGraph;
   let playbackUpdate = () => {}, advanceQueue = () => {};
+  let stopVoiceInput = () => {};
   let revision = 0, pending = Promise.resolve();
   const graphs = new WeakMap();
   const getId = () => location.pathname === '/watch' ? new URL(location.href).searchParams.get('v') : null;
@@ -12,6 +13,7 @@
 
   function mount() {
     if (host?.isConnected) return;
+    if (root) stopVoiceInput();
     host = document.createElement('div');
     host.id = 'karaoke-console';
     root = host.attachShadow({ mode: 'open' });
@@ -60,6 +62,20 @@
         .searchForm { display:flex; gap:6px; }
         .searchForm input { flex:1; min-width:0; background:#11191e; color:inherit; border:1px solid #39464e; border-radius:8px; padding:8px; font:inherit; }
         .searchForm button,.primary { color:#51e5d0; background:#17423f; border-color:#28635d; }
+        .searchForm .mic { flex:none; width:34px; height:34px; padding:7px; border-radius:50%; display:grid; place-items:center; }
+        .mic svg { width:18px; height:18px; fill:none; stroke:currentColor; stroke-width:2; stroke-linecap:round; }
+        .mic[aria-pressed=true] { background:#2dd4bf; color:#07322f; }
+        .voiceState { display:flex; align-items:center; gap:8px; margin-top:8px; padding:9px; border:1px solid #28635d; border-radius:9px; background:#222d34; }
+        .voiceState .value { display:block; }
+        .voiceState button { margin-left:auto; }
+        .wave { display:flex; align-items:center; gap:3px; height:22px; color:#2dd4bf; }
+        .wave i { width:3px; height:12px; border-radius:3px; background:currentColor; animation:voiceWave .8s ease-in-out infinite alternate; }
+        .wave i:nth-child(2) { animation-delay:.2s; height:20px; }
+        .wave i:nth-child(3) { animation-delay:.4s; }
+        @keyframes voiceWave { from { transform:scaleY(.45); } to { transform:scaleY(1); } }
+        @media (prefers-reduced-motion:reduce) { .wave i { animation:none; } }
+        .voiceError { color:#ffb4ab; text-align:left; margin-top:8px; font-size:12px; }
+        .voiceError button { margin-left:5px; font-size:12px; }
         .urlBox { margin:10px 0; border:1px solid #354149; border-radius:10px; overflow:hidden; }
         #urlContent { padding:10px; }
         .urlForm { display:flex; gap:6px; }
@@ -103,7 +119,21 @@
             <div class="searchBox">
               <button class="searchHeader" id="searchToggle" aria-expanded="false" aria-controls="searchContent"><span>⌕　搜尋歌曲</span><span id="searchChevron">⌄</span></button>
               <div id="searchContent" hidden>
-                <form id="searchForm" class="searchForm"><input id="query" type="search" placeholder="搜尋歌名或歌手" aria-label="搜尋歌曲"><button type="submit">搜尋</button></form>
+                <form id="searchForm" class="searchForm">
+                  <input id="query" type="search" placeholder="搜尋歌名或歌手" aria-label="搜尋歌曲">
+                  <button id="voiceButton" class="mic" type="button" aria-label="語音搜尋" aria-pressed="false" title="語音搜尋">
+                    <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="2" width="6" height="13" rx="3"/><path d="M5 10v2a7 7 0 0 0 14 0v-2M12 19v3M8 22h8"/></svg>
+                  </button>
+                  <button type="submit">搜尋</button>
+                </form>
+                <div id="voiceState" class="voiceState" hidden>
+                  <span class="wave" aria-hidden="true"><i></i><i></i><i></i></span>
+                  <span><span class="value" role="status">聆聽中</span><span class="meta">請說出歌曲或歌手</span></span>
+                  <button id="voiceStop" type="button">停止</button>
+                </div>
+                <div id="voiceError" class="voiceError" role="status" hidden>
+                  <span id="voiceErrorText"></span><button id="voiceRetry" type="button">再試一次</button>
+                </div>
                 <div id="searchMessage" class="hint" role="status"></div>
                 <div id="resultsTitle" class="label" hidden></div>
                 <div id="results" class="results"></div>
@@ -157,6 +187,84 @@
 
     let activeTab = 'song', searchOpen = false, queue = [], searchRevision = 0, advancing = false;
     const $ = id => root.querySelector('#' + id);
+    let recognition = null;
+    function voiceError(message) {
+      $('voiceErrorText').textContent = message;
+      $('voiceError').hidden = false;
+    }
+    function voiceIdle() {
+      $('voiceState').hidden = true;
+      $('voiceButton').setAttribute('aria-pressed', 'false');
+      $('voiceButton').setAttribute('aria-label', '語音搜尋');
+    }
+    stopVoiceInput = () => {
+      const session = recognition;
+      recognition = null;
+      if (session) { try { session.abort(); } catch {} }
+      voiceIdle();
+      $('voiceError').hidden = true;
+    };
+    function startVoice() {
+      if (recognition) return;
+      $('voiceError').hidden = true;
+      const Recognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+      if (!Recognition) {
+        voiceError('此瀏覽器不支援語音辨識，請手動輸入歌名。');
+        return;
+      }
+      let session;
+      try {
+        session = new Recognition();
+        recognition = session;
+        session.lang = 'zh-TW';
+        session.continuous = false;
+        session.interimResults = false;
+        session.onresult = event => {
+          if (recognition !== session) return;
+          const parts = [];
+          for (let i = event.resultIndex; i < event.results.length; i++) {
+            if (event.results[i].isFinal) parts.push(event.results[i][0].transcript);
+          }
+          const text = parts.join(' ').trim();
+          if (!text) return;
+          $('query').value = text;
+          recognition = null;
+          voiceIdle();
+          try { session.stop(); } catch {}
+          $('query').focus();
+        };
+        session.onerror = event => {
+          if (recognition !== session) return;
+          recognition = null;
+          voiceIdle();
+          const messages = {
+            'not-allowed': '請在 Chrome 網站設定中允許麥克風權限。',
+            'service-not-allowed': '語音辨識服務無法使用，請檢查 Chrome 的麥克風與服務設定。',
+            'audio-capture': '找不到可用的麥克風，請檢查裝置。',
+            'network': '語音辨識連線失敗，請檢查網路。',
+            'no-speech': '沒有偵測到語音，請再試一次。'
+          };
+          if (event.error !== 'aborted') voiceError(messages[event.error] || '無法辨識語音。');
+        };
+        session.onend = () => {
+          if (recognition === session) { recognition = null; voiceIdle(); }
+        };
+        $('voiceState').hidden = false;
+        $('voiceButton').setAttribute('aria-pressed', 'true');
+        $('voiceButton').setAttribute('aria-label', '停止語音搜尋');
+        session.start();
+      } catch {
+        recognition = null;
+        voiceIdle();
+        voiceError('無法啟動語音辨識，請檢查麥克風權限。');
+      }
+    }
+    $('voiceButton').onclick = () => recognition ? stopVoiceInput() : startVoice();
+    $('voiceStop').onclick = () => {
+      if (recognition) { try { recognition.stop(); } catch { stopVoiceInput(); } }
+    };
+    $('voiceRetry').onclick = startVoice;
+    $('query').addEventListener('input', () => { $('voiceError').hidden = true; });
     // Keep YouTube's player shortcuts from receiving typing events.
     // Preserve the default action for spaces, IME input and form submission.
     for (const id of ['query', 'videoUrl']) {
@@ -171,6 +279,7 @@
     };
     const notice = message => { if (root) $('songNotice').textContent = message; };
     function selectTab(tab) {
+      if (tab !== 'song') stopVoiceInput();
       activeTab = tab;
       $('songPane').hidden = tab !== 'song';
       $('audioPane').hidden = tab !== 'audio';
@@ -181,6 +290,7 @@
     $('audioTab').onclick = () => selectTab('audio');
     $('searchToggle').onclick = () => {
       searchOpen = !searchOpen;
+      if (!searchOpen) stopVoiceInput();
       $('searchContent').hidden = !searchOpen;
       $('searchToggle').setAttribute('aria-expanded', String(searchOpen));
       $('searchChevron').textContent = searchOpen ? '⌃' : '⌄';
@@ -370,7 +480,7 @@
     advanceQueue = advance;
     renderQueue();
     renderPlayback();
-    root.querySelector('#collapse').onclick = () => { collapsed = !collapsed; render(); };
+    root.querySelector('#collapse').onclick = () => { collapsed = !collapsed; if (collapsed) stopVoiceInput(); render(); };
     root.addEventListener('click', e => {
       const button = e.target.closest('button');
       if (!button) return;
@@ -487,11 +597,14 @@
     const id = getId();
     if (id === videoId) return;
     const token = ++revision;
+    stopVoiceInput();
     videoId = id;
     settings = { ...defaults };
     if (!id) {
+      stopVoiceInput();
       if (host) host.remove();
       host = null; root = null; video = null;
+      stopVoiceInput = () => {};
       chrome.runtime.sendMessage({ type: 'badge', videoId: null }).catch(() => {});
       return;
     }
@@ -535,6 +648,7 @@
   const schedule = () => { clearTimeout(timer); timer = setTimeout(refresh, 150); };
   document.addEventListener('yt-navigate-finish', schedule);
   window.addEventListener('popstate', schedule);
+  window.addEventListener('pagehide', () => stopVoiceInput());
   new MutationObserver(schedule).observe(document.documentElement, { childList: true, subtree: true });
   document.addEventListener('pointerdown', () => {
     if (context?.state === 'suspended') context.resume().catch(() => {});
@@ -542,6 +656,7 @@
   chrome.runtime.onMessage.addListener(message => {
     if (message.type === 'toggle' && host) {
       host.hidden = !host.hidden;
+      if (host.hidden) stopVoiceInput();
       if (!host.hidden) { collapsed = false; render(); }
     }
   });

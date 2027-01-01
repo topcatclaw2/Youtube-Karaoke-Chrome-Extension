@@ -49,6 +49,32 @@ video.listeners.timeupdate();
 video.listeners.pause();
 video.listeners.play();
 module.exports = (async () => {
+  $('voiceButton').onclick();
+  assert.equal($('voiceError').hidden, false);
+  assert.match($('voiceErrorText').textContent, /不支援/);
+  let session;
+  sandbox.window.webkitSpeechRecognition = class {
+    constructor() { session = this; }
+    start() { this.started = true; }
+    stop() { this.stopped = true; }
+    abort() { this.aborted = true; }
+  };
+  $('voiceRetry').onclick();
+  assert.equal(session.lang, 'zh-TW');
+  assert.equal(session.started, true);
+  assert.equal($('voiceState').hidden, false);
+  session.onresult({ resultIndex: 0, results: [Object.assign([{ transcript: '張學友 吻別' }], { isFinal: true })] });
+  assert.equal($('query').value, '張學友 吻別');
+  assert.equal($('voiceState').hidden, true);
+  $('voiceButton').onclick();
+  session.onerror({ error: 'not-allowed' });
+  assert.match($('voiceErrorText').textContent, /麥克風權限/);
+  $('voiceRetry').onclick();
+  const activeSession = session;
+  $('audioTab').onclick();
+  assert.equal(activeSession.aborted, true);
+  assert.equal($('voiceState').hidden, true);
+  $('songTab').onclick();
   for (const id of ['query', 'videoUrl']) {
     for (const type of ['keydown', 'keypress', 'keyup']) {
       for (const key of [' ', 'Enter', 'Process']) {

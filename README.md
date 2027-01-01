@@ -32,12 +32,16 @@ Chrome Manifest V3 擴充套件，可在 YouTube 影片頁面搜尋歌曲、管�
 
 ## 安裝
 
+想觀看安裝與使用示範，請參考 [YouTube 安裝與操作教學影片](https://youtu.be/GpGxepTOwgQ)。
+
 1. 在 Chrome 開啟 `chrome://extensions/`。
 2. 開啟「開發人員模式」。
 3. 選擇「載入未封裝項目」，選取本專案根目錄。
 4. 開啟或重新整理 YouTube 影片頁面。
 
 ## 操作
+
+操作示範請參考 [YouTube 安裝與操作教學影片](https://youtu.be/GpGxepTOwgQ)。
 
 控制台預設開啟「點歌」分頁，顯示於播放器右側。劇院模式或右側空間不足時會浮動顯示。點擊工具列擴充套件圖示可隱藏或顯示面板。
 

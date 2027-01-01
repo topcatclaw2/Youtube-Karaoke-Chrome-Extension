@@ -63,8 +63,14 @@
   function cleanQueue(value) {
     return Array.isArray(value) ? value.filter(item => item && validId(item.id) && typeof item.title === 'string').map(item => ({
       id: item.id, title: item.title.slice(0, 500), channel: String(item.channel || '').slice(0, 200),
-      duration: String(item.duration || '').slice(0, 20), thumbnail: 'https://i.ytimg.com/vi/' + item.id + '/mqdefault.jpg'
+      duration: String(item.duration || '').slice(0, 20), ...(item.played === true ? { played: true } : {}), thumbnail: 'https://i.ytimg.com/vi/' + item.id + '/mqdefault.jpg'
     })) : [];
   }
-  global.KaraokeCore = { validId, videoIdFromUrl, searchQuery, extractInitialData, parseResults, cleanQueue };
+  function cleanPlaylist(value) {
+    if (!value || !Array.isArray(value.queue) || value.queue.length > 5000) throw new Error('歌單格式無效或歌曲數量過多');
+    const queue = cleanQueue(value.queue);
+    if (queue.length !== value.queue.length) throw new Error('歌單含有無效歌曲');
+    return { queue, mode: value.mode === 'retain' ? 'retain' : 'remove' };
+  }
+  global.KaraokeCore = { cleanPlaylist, validId, videoIdFromUrl, searchQuery, extractInitialData, parseResults, cleanQueue };
 })(globalThis);

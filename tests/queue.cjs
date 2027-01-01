@@ -8,7 +8,7 @@ let listener;
 const storage = {};
 const chrome = {
   storage: { local: {
-    get: async key => ({ [key]: storage[key] }),
+    get: async key => Object.fromEntries((Array.isArray(key) ? key : [key]).map(k => [k, storage[k]])),
     set: async data => Object.assign(storage, data)
   }},
   runtime: { onMessage: { addListener: fn => { listener = fn; } } },
@@ -55,5 +55,26 @@ module.exports = (async () => {
   await edit('remove', { index: 0 });
   assert.deepEqual(Array.from(storage.karaokeQueue, x => x.title), ['A']);
   await assert.rejects(edit('add', { item: { id: 'bad', title: 'bad' } }));
+  await edit('add', { item: item('bbbbbbbbbbb', 'B') });
+  await edit('mode', { mode: 'retain' });
+  const first = await edit('next', { currentId: 'aaaaaaaaaaa' });
+  assert.equal(first.next.title, 'B');
+  assert.equal(first.queue[0].played, true);
+  const last = await edit('next', { currentId: 'bbbbbbbbbbb' });
+  assert.equal(last.next, null);
+  assert.ok(last.queue.every(x => x.played));
+  await edit('save', { name: '週末' });
+  await assert.rejects(edit('save', { name: '週末' }), /已存在/);
+  await edit('unplay', { index: 0 });
+  assert.ok(!storage.karaokeQueue[0].played);
+  await edit('clearPlayed');
+  assert.ok(storage.karaokeQueue.every(x => !x.played));
+  await edit('load', { name: '週末' });
+  assert.ok(storage.karaokeQueue.every(x => x.played));
+  const saved = storage.karaokePlaylists[0];
+  await edit('import', { playlist: saved, merge: true });
+  assert.equal(storage.karaokeQueue.length, 4);
+  await assert.rejects(edit('import', { playlist: { queue: [{ id: 'bad', title: 'bad' }] } }), /無效/);
+  await assert.rejects(edit('load', { name: '不存在' }), /無效/);
   console.log('Background search and persistent queue tests passed.');
 })();

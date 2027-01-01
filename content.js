@@ -22,7 +22,7 @@
         :host { display:block; width:100%; max-width:402px; margin:0 0 16px; color:#e5e9f0; font:14px/1.45 system-ui, sans-serif; color-scheme:dark; }
         :host([hidden]) { display:none !important; }
         * { box-sizing:border-box; }
-        .panel { background:#1b232b; border:1px solid #35434a; border-radius:14px; overflow:hidden; box-shadow:0 4px 16px #0002; }
+        .panel { position:relative; background:#1b232b; border:1px solid #35434a; border-radius:14px; overflow:hidden; box-shadow:0 4px 16px #0002; }
         button { font:inherit; color:inherit; cursor:pointer; border:1px solid #39464e; border-radius:8px; background:#262f38; padding:5px 10px; }
         button:hover { background:#34434b; }
         button:focus-visible,input:focus-visible { outline:2px solid #2dd4bf; outline-offset:2px; }
@@ -102,6 +102,20 @@
         .queueItem .thumb { width:48px; }
         .queueItem .handle { cursor:grab; color:#aabbbd; }
         .queueItem .remove { margin-left:auto; }
+        .playlistTools { display:flex; flex-wrap:wrap; gap:6px; margin:8px 0; }
+        .playlistTools button,.playlistOptions button { font-size:12px; }
+        .playlistOptions { display:flex; flex-wrap:wrap; align-items:center; gap:6px; margin:8px 0; }
+        select,.dialogInput { font:inherit; color:inherit; background:#11191e; border:1px solid #39464e; border-radius:7px; padding:6px; min-width:0; }
+        .played { opacity:.72; }
+        .played .itemTitle { text-decoration:line-through; }
+        .dialogOverlay { position:absolute; inset:0; z-index:10; display:grid; justify-items:center; align-items:start; background:#0008; padding:24px 12px; }
+        .dialogCard { background:#202930; border:1px solid #39464e; border-radius:14px; padding:18px; width:min(360px,100%); max-height:85vh; overflow:auto; box-shadow:0 10px 36px #0008; }
+        .dialogCard h2 { margin:0 0 12px; font-size:18px; }
+        .dialogCard label { display:block; margin:8px 0; }
+        .dialogInput { width:100%; }
+        .dialogActions { display:flex; justify-content:flex-end; gap:8px; margin-top:14px; }
+        .dialogCard .error { color:#ffb4ab; font-size:12px; }
+        .dialogCard input[type=radio] { accent-color:#2dd4bf; }
         #resultsTitle { margin:8px 0 2px; }
         #songNotice { text-align:left; }
       </style>
@@ -158,8 +172,24 @@
               <div class="row"><button id="playPause">暫停</button><button id="skip">切歌</button></div>
             </div>
             <div class="queueHead">點歌歌單 <span id="queueCount"></span></div>
+            <div class="playlistTools">
+              <button id="savePlaylist">儲存歌單</button><button id="loadPlaylist">載入歌單</button>
+              <button id="importPlaylist">匯入</button><button id="exportPlaylist">匯出</button>
+            </div>
+            <div class="playlistOptions">
+              <label for="playedMode" class="meta">唱過後</label>
+              <select id="playedMode"><option value="remove">移除歌曲</option><option value="retain">保留並標記</option></select>
+              <button id="clearPlayed" hidden>清除唱過紀錄</button>
+            </div>
             <div id="queueList" class="queueList"></div>
             <div id="songNotice" class="hint" role="status"></div>
+            <div id="playlistDialog" class="dialogOverlay" hidden>
+              <div class="dialogCard" role="dialog" aria-modal="true" aria-labelledby="dialogTitle">
+                <h2 id="dialogTitle"></h2><div id="dialogContent"></div>
+                <div id="dialogError" class="error" role="status"></div>
+                <div class="dialogActions"><button id="dialogCancel">取消</button><button id="dialogConfirm" class="primary">確認</button></div>
+              </div>
+            </div>
           </div>
           <div id="audioPane" role="tabpanel" aria-labelledby="audioTab" hidden>
 
@@ -185,7 +215,7 @@
         </div>
       </div>`;
 
-    let activeTab = 'song', searchOpen = false, queue = [], searchRevision = 0, advancing = false;
+    let activeTab = 'song', searchOpen = false, queue = [], queueMode = 'remove', searchRevision = 0, advancing = false;
     const $ = id => root.querySelector('#' + id);
     let recognition = null;
     function voiceError(message) {
@@ -327,7 +357,9 @@
       try {
         const result = await request({ type: 'queue', action, ...extra });
         queue = result.queue;
+        queueMode = result.mode || queueMode;
         renderQueue();
+        renderPlayback();
         return result;
       } catch (error) { notice(error.message); return null; }
     }
@@ -413,11 +445,14 @@
     function renderQueue() {
       if (!root) return;
       $('queueCount').textContent = '· ' + queue.length + ' 首';
+      $('playedMode').value = queueMode;
+      $('clearPlayed').hidden = queueMode !== 'retain';
+      $('clearPlayed').disabled = !queue.some(item => item.played);
       const list = $('queueList');
       list.replaceChildren();
       if (!queue.length) { list.append(element('div', 'meta', '歌單目前沒有歌曲')); return; }
       queue.forEach((item, index) => {
-        const row = element('div', 'queueItem');
+        const row = element('div', 'queueItem' + (item.played ? ' played' : ''));
         row.draggable = true;
         row.ondragstart = event => { dragIndex = index; event.dataTransfer.setData('text/plain', String(index)); };
         row.ondragover = event => event.preventDefault();
@@ -430,7 +465,9 @@
         row.append(element('span', 'handle', '⠿'), thumbnail(item));
         const info = element('div', 'itemInfo');
         info.append(element('div', 'itemTitle', (index + 1) + '. ' + item.title));
+        if (item.played) info.append(element('div', 'meta', '已唱過'));
         row.append(info);
+        if (item.played) row.append(actionButton('重唱', () => queueAction('unplay', { index })));
         const remove = actionButton('×', () => queueAction('remove', { index }), 'remove');
         remove.setAttribute('aria-label', '移除 ' + item.title);
         row.append(remove);
@@ -449,13 +486,13 @@
       $('playProgress').value = video?.duration > 0 ? video.currentTime / video.duration : 0;
       $('playPause').textContent = video && !video.paused ? '暫停' : '播放';
       $('playPause').disabled = !video;
-      $('skip').disabled = !queue.length || advancing;
+      $('skip').disabled = !queue.length || advancing || (queueMode === 'retain' && !queue.some(item => !item.played));
     }
     async function advance() {
       if (advancing || !queue.length) return;
       advancing = true;
       renderPlayback();
-      const result = await queueAction('next');
+      const result = await queueAction('next', { currentId: getId() });
       if (result?.next) {
         location.assign('https://www.youtube.com/watch?v=' + encodeURIComponent(result.next.id));
       } else { advancing = false; renderPlayback(); }
@@ -466,11 +503,146 @@
       if (video.paused) video.play().catch(() => notice('無法自動播放，請點擊影片播放'));
       else video.pause();
     };
-    chrome.storage.local.get('karaokeQueue').then(data => {
+    $('playedMode').onchange = () => queueAction('mode', { mode: $('playedMode').value });
+    $('clearPlayed').onclick = () => queueAction('clearPlayed');
+    let dialogHandler = null, dialogReturnFocus = null;
+    function closeDialog() {
+      $('playlistDialog').hidden = true;
+      dialogHandler = null;
+      dialogReturnFocus?.focus?.();
+      dialogReturnFocus = null;
+    }
+    function openDialog(title, trigger, confirmText, setup) {
+      dialogReturnFocus = trigger;
+      $('dialogTitle').textContent = title;
+      $('dialogContent').replaceChildren();
+      $('dialogError').textContent = '';
+      $('dialogConfirm').textContent = confirmText;
+      $('dialogConfirm').disabled = false;
+      dialogHandler = setup($('dialogContent'));
+      $('playlistDialog').hidden = false;
+      $('playlistDialog').scrollIntoView?.({ block: 'nearest' });
+      $('dialogCancel').focus();
+    }
+    $('dialogCancel').onclick = closeDialog;
+    $('dialogConfirm').onclick = async () => {
+      if (!dialogHandler) return;
+      $('dialogConfirm').disabled = true;
+      $('dialogError').textContent = '';
+      try { if (await dialogHandler()) closeDialog(); }
+      catch (error) { $('dialogError').textContent = error.message; }
+      finally { $('dialogConfirm').disabled = false; }
+    };
+    root.addEventListener('keydown', event => {
+      if (!$('playlistDialog').hidden) {
+        event.stopPropagation();
+        if (event.key === 'Escape') { event.preventDefault(); closeDialog(); }
+      }
+    });
+    const listPlaylists = () => request({ type: 'queue', action: 'list' });
+    function addModeOptions(container) {
+      const group = element('div', 'playlistOptions');
+      const select = element('select');
+      for (const [value, label] of [['replace', '取代目前歌單'], ['merge', '合併至目前歌單']]) {
+        const option = element('option', '', label);
+        option.value = value;
+        select.append(option);
+      }
+      select.setAttribute('aria-label', '載入方式');
+      group.append(select);
+      container.append(group);
+      return () => select.value === 'merge';
+    }
+    $('savePlaylist').onclick = () => openDialog('儲存歌單', $('savePlaylist'), '儲存', container => {
+      const input = element('input', 'dialogInput');
+      input.placeholder = '輸入歌單名稱';
+      input.maxLength = 80;
+      input.setAttribute('aria-label', '歌單名稱');
+      container.append(input);
+      let overwriteName = null;
+      return async () => {
+        const name = input.value.trim();
+        if (!name) throw new Error('請輸入歌單名稱');
+        try { await request({ type: 'queue', action: 'save', name, overwrite: overwriteName === name }); }
+        catch (error) {
+          if (error.message.includes('已存在')) {
+            overwriteName = name;
+            $('dialogError').textContent = '同名歌單已存在，再按一次儲存以覆蓋。';
+            return false;
+          }
+          throw error;
+        }
+        notice('已儲存歌單：' + name);
+        return true;
+      };
+    });
+    $('loadPlaylist').onclick = async () => {
+      try {
+        const { playlists } = await listPlaylists();
+        openDialog('載入歌單', $('loadPlaylist'), '載入', container => {
+          if (!playlists.length) { container.append(element('div', 'meta', '尚無已儲存歌單')); return async () => { throw new Error('請先儲存歌單'); }; }
+          const select = element('select', 'dialogInput');
+          select.setAttribute('aria-label', '已儲存歌單');
+          for (const p of playlists) {
+            const date = Number.isFinite(p.updatedAt) ? new Date(p.updatedAt).toLocaleDateString('zh-TW') : '';
+            const option = element('option', '', [p.name, p.queue.length + ' 首', date].filter(Boolean).join(' · '));
+            option.value = p.name;
+            select.append(option);
+          }
+          container.append(select);
+          const merge = addModeOptions(container);
+          return async () => {
+            await queueAction('load', { name: select.value, merge: merge() }).then(result => { if (!result) throw new Error('載入失敗'); });
+            notice('已載入歌單');
+            return true;
+          };
+        });
+      } catch (error) { notice(error.message); }
+    };
+    $('importPlaylist').onclick = () => openDialog('匯入歌單', $('importPlaylist'), '匯入', container => {
+      const input = element('input', 'dialogInput');
+      input.type = 'file';
+      input.accept = '.json,application/json';
+      input.setAttribute('aria-label', '選擇歌單 JSON 檔案');
+      container.append(input);
+      const merge = addModeOptions(container);
+      return async () => {
+        const file = input.files?.[0];
+        if (!file) throw new Error('請選擇歌單檔案');
+        if (file.size > 5000000) throw new Error('歌單檔案過大');
+        let playlist;
+        try { playlist = JSON.parse(await file.text()); } catch { throw new Error('JSON 檔案格式無效'); }
+        if (playlist?.format !== 'karaoke-playlist' || playlist.version !== 1) throw new Error('不支援的歌單檔案格式');
+        KaraokeCore.cleanPlaylist(playlist);
+        const result = await queueAction('import', { playlist, merge: merge() });
+        if (!result) throw new Error('匯入失敗');
+        notice('已匯入歌單');
+        return true;
+      };
+    });
+    $('exportPlaylist').onclick = async () => {
+      try {
+        const { queue: songs, mode } = await listPlaylists();
+        const data = { format: 'karaoke-playlist', version: 1, mode, queue: songs };
+        const url = URL.createObjectURL(new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' }));
+        const link = document.createElement('a');
+        link.href = url;
+        link.download = '點歌歌單-' + new Date().toISOString().slice(0, 10) + '.json';
+        link.click();
+        setTimeout(() => URL.revokeObjectURL(url), 1000);
+        notice('已匯出歌單');
+      } catch (error) { notice(error.message); }
+    };
+    chrome.storage.local.get(['karaokeQueue', 'karaokeMode']).then(data => {
       queue = KaraokeCore.cleanQueue(data.karaokeQueue);
+      queueMode = data.karaokeMode === 'retain' ? 'retain' : 'remove';
       if (root) { renderQueue(); renderPlayback(); }
     }).catch(() => notice('讀取歌單失敗'));
     chrome.storage.onChanged.addListener((changes, area) => {
+      if (area === 'local' && changes.karaokeMode) {
+        queueMode = changes.karaokeMode.newValue === 'retain' ? 'retain' : 'remove';
+        if (root) { renderQueue(); renderPlayback(); }
+      }
       if (area === 'local' && changes.karaokeQueue) {
         queue = KaraokeCore.cleanQueue(changes.karaokeQueue.newValue);
         if (root) { renderQueue(); renderPlayback(); }

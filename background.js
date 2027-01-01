@@ -51,8 +51,11 @@ async function searchYouTube(input) {
 let queueWrites = Promise.resolve();
 function editQueue(message) {
   const operation = queueWrites.catch(() => {}).then(async () => {
-    const data = await chrome.storage.local.get('karaokeQueue');
-    const queue = KaraokeCore.cleanQueue(data.karaokeQueue);
+    const data = await chrome.storage.local.get(['karaokeQueue', 'karaokeMode', 'karaokePlaylists']);
+    let queue = KaraokeCore.cleanQueue(data.karaokeQueue);
+    let mode = data.karaokeMode === 'retain' ? 'retain' : 'remove';
+    let playlists = Array.isArray(data.karaokePlaylists) ? data.karaokePlaylists : [];
+    let next = null;
     if (message.action === 'add' || message.action === 'insert') {
       const [item] = KaraokeCore.cleanQueue([message.item]);
       if (!item) throw new Error('無效歌曲');
@@ -64,12 +67,33 @@ function editQueue(message) {
         const [item] = queue.splice(message.from, 1); queue.splice(message.to, 0, item);
       }
     } else if (message.action === 'next') {
-      const next = queue.shift() || null;
-      await chrome.storage.local.set({ karaokeQueue: queue });
-      return { queue, next };
-    }
-    await chrome.storage.local.set({ karaokeQueue: queue });
-    return { queue };
+      if (mode === 'retain') {
+        const current = queue.find(item => item.id === message.currentId && !item.played);
+        if (current) current.played = true;
+        next = queue.find(item => !item.played) || null;
+      } else next = queue.shift() || null;
+    } else if (message.action === 'mode') {
+      mode = message.mode === 'retain' ? 'retain' : 'remove';
+    } else if (message.action === 'unplay') {
+      if (Number.isInteger(message.index) && queue[message.index]) delete queue[message.index].played;
+    } else if (message.action === 'clearPlayed') {
+      queue.forEach(item => delete item.played);
+    } else if (message.action === 'save') {
+      const name = String(message.name || '').trim().slice(0, 80);
+      if (!name) throw new Error('請輸入歌單名稱');
+      if (playlists.some(p => p.name === name) && !message.overwrite) throw new Error('此名稱已存在，請確認覆蓋');
+      const entry = { name, queue: KaraokeCore.cleanQueue(queue), mode, updatedAt: Date.now() };
+      playlists = [...playlists.filter(p => p.name !== name), entry];
+    } else if (message.action === 'load' || message.action === 'import') {
+      const source = message.action === 'load' ? playlists.find(p => p.name === message.name) : message.playlist;
+      const incoming = KaraokeCore.cleanPlaylist(source);
+      queue = message.merge ? [...queue, ...incoming.queue] : incoming.queue;
+      if (!message.merge) mode = incoming.mode;
+    } else if (message.action === 'list') {
+      return { queue, mode, playlists };
+    } else throw new Error('未知歌單操作');
+    await chrome.storage.local.set({ karaokeQueue: queue, karaokeMode: mode, karaokePlaylists: playlists });
+    return { queue, mode, playlists, next };
   });
   queueWrites = operation;
   return operation;

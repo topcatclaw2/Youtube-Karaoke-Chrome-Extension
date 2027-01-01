@@ -49,6 +49,14 @@ video.listeners.timeupdate();
 video.listeners.pause();
 video.listeners.play();
 module.exports = (async () => {
+  $('savePlaylist').onclick();
+  assert.equal($('playlistDialog').hidden, false);
+  assert.equal($('dialogTitle').textContent, '儲存歌單');
+  $('dialogCancel').onclick();
+  assert.equal($('playlistDialog').hidden, true);
+  $('importPlaylist').onclick();
+  assert.equal($('dialogTitle').textContent, '匯入歌單');
+  $('dialogCancel').onclick();
   $('voiceButton').onclick();
   assert.equal($('voiceError').hidden, false);
   assert.match($('voiceErrorText').textContent, /不支援/);
